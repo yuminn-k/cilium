@@ -134,6 +134,8 @@ __revalidate_data_pull(const struct __ctx_buff *ctx, void **data_, void **data_e
  */
 #define revalidate_data(ctx, data, data_end, ip)			\
 	__revalidate_data_pull(ctx, data, data_end, (void **)ip, ETH_HLEN, sizeof(**ip), false)
+#define revalidate_data_l3_off(ctx, data, data_end, ip, l3_off)			\
+	__revalidate_data_pull(ctx, data, data_end, (void **)ip, l3_off, sizeof(**ip), false)
 
 /* arp is different from the above as we also want to pull in the payload.
  * Returns true if 'ctx' is long enough to be valid ARP packet, false otherwise.

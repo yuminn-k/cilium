@@ -1836,31 +1836,23 @@ snat_v6_needs_masquerade(struct __ctx_buff *ctx __maybe_unused,
 }
 
 static __always_inline __maybe_unused int
-snat_v6_nat_handle_icmp_error(struct __ctx_buff *ctx, __u64 off,
+snat_v6_nat_handle_icmp_error(struct __ctx_buff *ctx, __u32 inner_l3_off,
+			      const struct ipv6hdr *ip6,
 			      struct ipv6_nat_entry **state)
 {
-	__u32 inner_l3_off = (__u32)(off + sizeof(struct icmp6hdr));
 	struct ipv6_ct_tuple tuple = {};
-	struct ipv6hdr ip6;
 	__u16 port_off;
 	__u32 icmpoff;
 	int hdrlen;
 	__u8 type;
 
-	/* According to the RFC 5508, any networking equipment that is
-	 * responding with an ICMP Error packet should embed the original
-	 * packet in its response.
-	 */
-	if (ctx_load_bytes(ctx, inner_l3_off, &ip6, sizeof(ip6)) < 0)
-		return DROP_INVALID;
-
 	/* From the embedded IP headers we should be able to determine
 	 * corresponding protocol, IP src/dst of the packet sent to resolve
 	 * the NAT session.
 	 */
-	tuple.nexthdr = ip6.nexthdr;
-	ipv6_addr_copy(&tuple.saddr, (union v6addr *)&ip6.daddr);
-	ipv6_addr_copy(&tuple.daddr, (union v6addr *)&ip6.saddr);
+	tuple.nexthdr = ip6->nexthdr;
+	ipv6_addr_copy(&tuple.saddr, (union v6addr *)&ip6->daddr);
+	ipv6_addr_copy(&tuple.daddr, (union v6addr *)&ip6->saddr);
 	tuple.flags = NAT_DIR_EGRESS;
 
 	hdrlen = ipv6_hdrlen_offset(ctx, inner_l3_off, &tuple.nexthdr, NULL);
@@ -1994,6 +1986,7 @@ snat_v6_nat(struct __ctx_buff *ctx, fraginfo_t fraginfo, int off, __s8 *ext_err)
 
 		break;
 	case IPPROTO_ICMPV6: {
+		__u32 inner_l3_off = off + sizeof(struct icmp6hdr);
 		struct icmp6hdr icmp6hdr __align_stack_8;
 
 		if (ipfrag_is_fragment(fraginfo))
@@ -2035,7 +2028,14 @@ snat_v6_nat(struct __ctx_buff *ctx, fraginfo_t fraginfo, int off, __s8 *ext_err)
 			}
 
 nat_icmp_v6:
-			ret = snat_v6_nat_handle_icmp_error(ctx, off, &state);
+			/* According to the RFC 5508, any networking equipment that is
+			 * responding with an ICMP Error packet should embed the original
+			 * packet in its response.
+			 */
+			if (!revalidate_data_l3_off(ctx, &data, &data_end, &ip6, inner_l3_off))
+				return DROP_INVALID;
+
+			ret = snat_v6_nat_handle_icmp_error(ctx, inner_l3_off, ip6, &state);
 			if (IS_ERR(ret))
 				return ret;
 
@@ -2056,32 +2056,23 @@ nat_icmp_v6:
 static __always_inline __maybe_unused int
 snat_v6_rev_nat_handle_icmp_pkt_toobig(struct __ctx_buff *ctx,
 				       __u32 inner_l3_off,
+				       const struct ipv6hdr *ip6,
 				       struct ipv6_nat_entry **state)
 {
 	struct ipv6_ct_tuple tuple = {};
-	struct ipv6hdr iphdr;
 	__u16 port_off;
 	__u32 icmpoff;
 	__u8 type;
 	int hdrlen;
-
-	/* According to the RFC 5508, any networking
-	 * equipment that is responding with an ICMP Error
-	 * packet should embed the original packet in its
-	 * response.
-	 */
-
-	if (ctx_load_bytes(ctx, inner_l3_off, &iphdr, sizeof(iphdr)) < 0)
-		return DROP_INVALID;
 
 	/* From the embedded IP headers we should be able
 	 * to determine corresponding protocol, IP src/dst
 	 * of the packet sent to resolve the NAT session.
 	 */
 
-	tuple.nexthdr = iphdr.nexthdr;
-	ipv6_addr_copy(&tuple.saddr, (union v6addr *)&iphdr.daddr);
-	ipv6_addr_copy(&tuple.daddr, (union v6addr *)&iphdr.saddr);
+	tuple.nexthdr = ip6->nexthdr;
+	ipv6_addr_copy(&tuple.saddr, (union v6addr *)&ip6->daddr);
+	ipv6_addr_copy(&tuple.daddr, (union v6addr *)&ip6->saddr);
 	tuple.flags = NAT_DIR_INGRESS;
 
 	/* Force tuple to be on the stack, a fix for a odd compiler bug
@@ -2146,13 +2137,13 @@ snat_v6_rev_nat(struct __ctx_buff *ctx, const struct ipv6_nat_target *target,
 {
 	struct ipv6_nat_entry *state = NULL;
 	struct ipv6_ct_tuple tuple = {};
-	__u32 off, inner_l3_off;
 	fraginfo_t fraginfo = 0;
 	void *data, *data_end;
 	struct ipv6hdr *ip6;
 	__be16 to_dport = 0;
 	__u16 port_off = 0;
 	int ret, hdrlen;
+	__u32 off;
 
 	build_bug_on(sizeof(struct ipv6_nat_entry) > 64);
 
@@ -2186,6 +2177,7 @@ snat_v6_rev_nat(struct __ctx_buff *ctx, const struct ipv6_nat_target *target,
 
 		break;
 	case IPPROTO_ICMPV6: {
+		__u32 inner_l3_off = off + sizeof(struct icmp6hdr);
 		struct icmp6hdr icmp6hdr __align_stack_8;
 
 		if (ipfrag_is_fragment(fraginfo))
@@ -2201,15 +2193,17 @@ snat_v6_rev_nat(struct __ctx_buff *ctx, const struct ipv6_nat_target *target,
 					    icmp6_dataun.u_echo.identifier);
 			break;
 		case ICMPV6_PKT_TOOBIG:
-			/* In a PKT_TOOBIG message the instigating packet is
-			 * included following the ICMPV6 header.
-			 * ICMPV6_PKT_TOOBIG does not include identifer and
-			 * sequence in its headers.
+			/* According to the RFC 5508, any networking
+			 * equipment that is responding with an ICMP Error
+			 * packet should embed the original packet in its
+			 * response.
 			 */
-			inner_l3_off = off + sizeof(struct icmp6hdr);
+			if (revalidate_data_l3_off(ctx, &data, &data_end, &ip6, inner_l3_off))
+				return DROP_INVALID;
 
 			ret = snat_v6_rev_nat_handle_icmp_pkt_toobig(ctx,
 								     inner_l3_off,
+								     ip6,
 								     &state);
 			if (IS_ERR(ret))
 				return ret;
