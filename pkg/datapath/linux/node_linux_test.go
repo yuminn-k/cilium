@@ -803,9 +803,11 @@ func TestPrivilegedNodeUpdateDirectRouting(t *testing.T) {
 
 func testNodeUpdateDirectRouting(t *testing.T, family string) {
 	s := setup(t, family)
+	expectedRouteMTU := mtu.NewConfiguration(0, false, false, true, false).Calculate(1500).RouteMTU
 
 	ip4Alloc1 := cidr.MustParseCIDR("5.5.5.0/24")
 	ip4Alloc2 := cidr.MustParseCIDR("5.5.5.0/26")
+	ip6Alloc1 := cidr.MustParseCIDR("2001:aaaa::/96")
 
 	ipv4SecondaryAlloc1 := cidr.MustParseCIDR("5.5.6.0/24")
 	ipv4SecondaryAlloc2 := cidr.MustParseCIDR("5.5.7.0/24")
@@ -813,9 +815,13 @@ func testNodeUpdateDirectRouting(t *testing.T, family string) {
 
 	externalNode1IP4v1 := net.ParseIP("4.4.4.4")
 	externalNode1IP4v2 := net.ParseIP("4.4.4.5")
+	externalNode1IP6v1 := net.ParseIP("face:1::2")
 
 	externalNode1Device := "dummy_node1"
 	dev1 := mustSetupDevice(t, s.ns, externalNode1Device, externalNode1IP4v1, net.ParseIP("face::1"))
+	tnl.MustAddrAdd(t, s.ns, tnl.MustLinkByName(t, s.ns, externalNode1Device), netlink.Addr{
+		IPNet: &net.IPNet{IP: net.ParseIP("face:1::1"), Mask: net.CIDRMask(64, 128)},
+	})
 
 	externalNode2Device := "dummy_node2"
 	dev2 := mustSetupDevice(t, s.ns, externalNode2Device, externalNode1IP4v2, net.ParseIP("face::2"))
@@ -831,10 +837,15 @@ func testNodeUpdateDirectRouting(t *testing.T, family string) {
 	nodeConfig := s.nodeConfigTemplate
 	nodeConfig.Devices = append(slices.Clone(nodeConfig.Devices), dev1, dev2)
 	nodeConfig.EnableAutoDirectRouting = true
+	nodeConfig.RouteMTU = expectedRouteMTU
 
 	expectedIPv4Routes := 0
 	if s.enableIPv4 {
 		expectedIPv4Routes = 1
+	}
+	expectedIPv6Routes := 0
+	if s.enableIPv6 {
+		expectedIPv6Routes = 1
 	}
 
 	mustConfigureNode(t, s.ns, lnh, nodeConfig)
@@ -844,13 +855,24 @@ func testNodeUpdateDirectRouting(t *testing.T, family string) {
 		Name: "node1",
 		IPAddresses: []nodeTypes.Address{
 			{IP: externalNode1IP4v1, Type: nodeaddressing.NodeInternalIP},
+			{IP: externalNode1IP6v1, Type: nodeaddressing.NodeInternalIP},
 		},
 		IPv4AllocCIDR: cidrToNodePrefix(ip4Alloc1),
+		IPv6AllocCIDR: cidrToNodePrefix(ip6Alloc1),
 	}
 	mustAddNode(t, s.ns, lnh, nodev1)
 
 	foundRoutes := mustLookupDirectRoute(t, s.ns, log, ip4Alloc1, externalNode1IP4v1)
 	require.Len(t, foundRoutes, expectedIPv4Routes)
+	if s.enableIPv4 {
+		require.Equal(t, expectedRouteMTU, foundRoutes[0].MTU)
+	}
+
+	foundRoutes = mustLookupDirectRoute(t, s.ns, log, ip6Alloc1, externalNode1IP6v1)
+	require.Len(t, foundRoutes, expectedIPv6Routes)
+	if s.enableIPv6 {
+		require.Equal(t, expectedRouteMTU, foundRoutes[0].MTU)
+	}
 
 	// nodev2: ip4Alloc1 => externalNodeIP2
 	nodev2 := nodeTypes.Node{

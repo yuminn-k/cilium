@@ -228,13 +228,14 @@ func createDirectRouteSpec(log *slog.Logger, prefix netip.Prefix, nodeIP net.IP,
 	return
 }
 
-func installDirectRoute(log *slog.Logger, prefix netip.Prefix, nodeIP net.IP, skipUnreachable bool) (routeSpec *netlink.Route, err error) {
-	routeSpec, addRoute, err := createDirectRouteSpec(log, prefix, nodeIP, skipUnreachable)
+func (n *linuxNodeHandler) installDirectRoute(prefix netip.Prefix, nodeIP net.IP, skipUnreachable bool) (routeSpec *netlink.Route, err error) {
+	routeSpec, addRoute, err := createDirectRouteSpec(n.log, prefix, nodeIP, skipUnreachable)
 	if err != nil {
 		return
 	}
 
 	if addRoute {
+		routeSpec.MTU = n.nodeConfig.RouteMTU
 		err = netlink.RouteReplace(routeSpec)
 	}
 	return
@@ -271,7 +272,7 @@ func (n *linuxNodeHandler) updateDirectRoutes(oldCIDRs, newCIDRs []netip.Prefix,
 	)
 
 	for _, prefix := range addedCIDRs {
-		if routeSpec, err := installDirectRoute(n.log, prefix, newIP, directRouteSkipUnreachable); err != nil {
+		if routeSpec, err := n.installDirectRoute(prefix, newIP, directRouteSkipUnreachable); err != nil {
 			n.log.Warn("Unable to install direct node route",
 				logfields.Route, routeSpec,
 				logfields.Error, err,
