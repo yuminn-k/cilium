@@ -95,7 +95,7 @@ static __always_inline bool validate_ethertype(const struct __ctx_buff *ctx,
 
 static __always_inline __maybe_unused bool
 __revalidate_data_pull(const struct __ctx_buff *ctx, void **data_, void **data_end_,
-		       void **l3, const __u32 l3_off, const __u32 l3_len,
+		       void **l3, const __u64 l3_off, const __u64 l3_len,
 		       const bool pull)
 {
 	const __u64 tot_len = l3_off + l3_len;
